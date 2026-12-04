@@ -29,7 +29,7 @@ _FIELDS = ("giaddr", "subs", "policy", "hop", "auth")
 _HEX = set("0123456789abcdef")
 _TRANSITIONS = {
     ("idle", "relay"): "relayed",
-    ("relayed", "bind"): "relayed",
+    ("relayed", "bind"): "bound",
     ("idle", "drop"): "dropped",
     ("relayed", "drop"): "dropped",
 }
@@ -102,14 +102,16 @@ def parse_suboptions(text):
         if length == 0:
             raise ValueError(_ERROR)
         value = raw[index + 4:index + 4 + length * 2]
-        if len(value) < length * 2:
+        if len(value) != length * 2:
             raise ValueError(_ERROR)
         if kind not in SUBTYPES:
+            raise ValueError(_ERROR)
+        if kind in kinds:
             raise ValueError(_ERROR)
         kinds.append(kind)
         pairs.append((kind, value))
         index += 4 + length * 2
-    if not 1 <= len(pairs) <= 3:
+    if not 1 <= len(pairs) <= MAX_SUBS:
         raise ValueError(_ERROR)
     return tuple(pairs)
 
@@ -134,11 +136,13 @@ def parse_relay(text):
         address = ipaddress.IPv4Address(fields["giaddr"].strip())
     except ValueError:
         raise ValueError(_ERROR) from None
+    if int(address) == 0:
+        raise ValueError(_ERROR)
     subs = parse_suboptions(fields["subs"])
     policy = fields["policy"].lower()
     if policy not in POLICIES:
         raise ValueError(_ERROR)
-    hop = _number(fields["hop"], 255)
+    hop = _number(fields["hop"], MAX_HOP)
     if hop < 1:
         raise ValueError(_ERROR)
     auth = fields["auth"].lower()
@@ -163,6 +167,7 @@ def relay_mac(relay, secret):
     raw = "|".join((
         str(relay["giaddr"]),
         encode_suboptions(relay["subs"]),
+        str(relay["policy"]),
         str(relay["hop"]),
     )).encode("utf-8")
     return hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
@@ -175,7 +180,7 @@ def verify_mac(relay, secret):
     given = relay["auth"].lower()
     if len(given) != 64 or not set(given) <= _HEX:
         return False
-    return hmac.compare_digest(given[:32], relay_mac(relay, secret)[:32])
+    return hmac.compare_digest(given, relay_mac(relay, secret))
 
 
 def lease_key(relay):
@@ -201,7 +206,7 @@ def relay_step(state, event):
     if state not in STATES or event not in EVENTS:
         raise ValueError(_ERROR)
     if state in TERMINAL:
-        return "idle"
+        raise ValueError(_ERROR)
     if state not in _NEED_STATE[event]:
         raise ValueError(_ERROR)
     try:
@@ -227,7 +232,7 @@ def evaluate(text, ctx):
     result["hop"] = relay["hop"]
     result["stage"] = "policy"
     result["reason"] = "bad_policy"
-    if relay["policy"] == "replace" and relay["hop"] < 0:
+    if relay["policy"] == "replace" and relay["hop"] != 1:
         return result
     result["policy"] = relay["policy"]
     result["stage"] = "auth"
